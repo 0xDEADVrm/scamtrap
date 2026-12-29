@@ -24,18 +24,43 @@ You need Python 3.11 or newer, and Node.js 22 or newer to build the dashboard. I
 (cd frontend && npm ci && npm run build)
 cd backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m app.users demo
 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
-On Windows, use `.venv\Scripts\pip` and `.venv\Scripts\uvicorn`. Open http://127.0.0.1:8000.
-This uses a local SQLite file. For PostgreSQL, run `docker compose up --build` from the top folder instead.
+`app.users demo` makes one officer and one supervisor account and prints their passwords once. Run it again to replace them.
+On Windows, use `.venv\Scripts\pip`, `.venv\Scripts\python` and `.venv\Scripts\uvicorn`. Open http://127.0.0.1:8000 and sign in.
+This uses a local SQLite file. For PostgreSQL, run `docker compose up --build` from the top folder instead,
+then `docker compose exec app python -m app.users demo`.
+
+## Accounts
+
+| | Officer | Supervisor |
+|---|---|---|
+| See cases | Their own, and new live chats nobody has taken | All |
+| Open cases, approve chats, review identifiers, resume | Their own only | No |
+| Stop a chat | Their own, and new live chats | All |
+| Links between cases | Another officer's case shows only its number and who to ask | All |
+
+Add a real account from `backend/`. It asks for a password of at least 12 characters:
+
+```bash
+.venv/bin/python -m app.users add asha --name "Asha K" --role officer
+```
+
+`list`, `password USERNAME`, `disable USERNAME`, `enable USERNAME` and `log` also work. The live chat has its own accounts,
+so put `--live` first for those: `python -m app.users --live add ...`.
+
+Passwords are stored as salted scrypt hashes. Five failed sign-ins lock a username for 5 minutes. A session ends after an hour
+without use, or after 12 hours. Case actions are logged under the signed-in person.
 
 ## Live chat on Telegram
 
 A teammate writes to your test bot from their own phone, and the chat appears on the dashboard as it happens.
 
 1. In Telegram, open **@BotFather**, send `/newbot` and follow the steps. It gives you a bot token. Keep it private.
-2. Install and build ScamTrap as above, then run this from `backend/` and paste the token when asked:
+2. Install and build ScamTrap as above, then run this from `backend/` and paste the token when asked.
+   The first time, it also asks you to create your officer account:
 
 ```bash
 .venv/bin/python -m app.live
@@ -43,10 +68,10 @@ A teammate writes to your test bot from their own phone, and the chat appears on
 
 On Windows, use `.venv\Scripts\python -m app.live`.
 
-3. Open http://127.0.0.1:8000. The bottom left should say **Live on Telegram**.
+3. Open http://127.0.0.1:8000 and sign in. The bottom left should say **Live on Telegram**.
 4. The teammate opens the bot, presses **Start** and sends a message, using invented details only: phone numbers starting
    with 5 and UPI IDs ending in `@demoupi`.
-5. The case shows **Needs approval**. The agent stays silent until an officer enters a name and approves it.
+5. The case shows **Needs approval**. The agent stays silent until an officer approves it.
 
 Good to know:
 
@@ -135,12 +160,15 @@ Quote the fresh numbers. The others were seen while the rules were being written
 | `DEMO_MODE` | `true` | Enables tamper and reset |
 | `TEST_NUMBERS` | same as `DEMO_MODE` | Accepts invented phone numbers starting with 5 |
 | `TELEGRAM_BOT_TOKEN` | none | Turns on live chat. `app.live` asks for it, so you rarely need to set it |
+| `HTTPS` | `false` | Set to `true` behind HTTPS, so the sign-in cookie is only sent securely |
 | `REPLY_DELAY` | `3` | Seconds to wait before a live reply, so a burst of messages gets one answer |
 | `SCAMTRAP_ENGINE` | `offline` | `offline` or `claude` |
 
 ## Not ready for real use
 
-- No login or officer roles. The name entered at approval is not checked. Keep it on one machine.
+- Sign-in has no second factor and no link to police systems. There is no HTTPS, so keep it on one machine.
+- Whoever controls the computer can create accounts and read the database. Stored chats are not encrypted.
+- A case has one officer and can't be handed over yet.
 - The hash chain shows later changes. It cannot prove a message was genuine when it arrived, and anyone holding the key could rebuild it.
 - Rules miss some disguised identifiers and unfamiliar phrasing. Images, QR codes and voice are not read at all.
 - A suspect can name an innocent person's account. Officers must review every identifier and link.

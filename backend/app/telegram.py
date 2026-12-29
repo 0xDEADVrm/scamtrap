@@ -13,12 +13,12 @@ import httpx
 from sqlalchemy import select
 
 from . import config, evidence
+from .auth import UNASSIGNED
 from .conversation import answer, claim, pending_messages, write_lock
 from .db import Case, Session, TelegramChat, TelegramOffset
 
 log = logging.getLogger("scamtrap")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs full addresses
-UNASSIGNED = "Unassigned"
 MEDIA = ("photo", "document", "voice", "audio", "video", "video_note", "sticker", "contact", "location")
 _bot: "Bot | None" = None
 

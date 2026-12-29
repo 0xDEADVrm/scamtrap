@@ -1,10 +1,11 @@
-export async function api(path, body, method) {
+export async function api(path, body, { background = false } = {}) {
   const r = await fetch("/api" + path, {
-    method: method || (body === undefined ? "GET" : "POST"),
-    headers: { "Content-Type": "application/json", "X-ScamTrap": "1" },
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-ScamTrap": "1", ...(background && { "X-Background": "1" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/login") window.dispatchEvent(new Event("signed-out"));
   if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The request failed. Check the fields and try again.");
   return data;
 }

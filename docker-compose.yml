@@ -1,4 +1,4 @@
-# There is no login yet, so both services stay on this machine only.
+# There is no HTTPS yet, so the app is reachable from this machine only.
 services:
   db:
     image: postgres:16

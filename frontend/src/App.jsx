@@ -14,11 +14,49 @@ const SYSTEM = {
 };
 
 export default function App() {
+  const [session, setSession] = useState(null);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    api("/session").then(setSession).catch((e) => { setNote(e.message); setSession({ user: null, accounts: true }); });
+    const out = () => setSession((s) => { if (s?.user) setNote("Your session has ended. Sign in again."); return { user: null, accounts: true }; });
+    addEventListener("signed-out", out);
+    return () => removeEventListener("signed-out", out);
+  }, []);
+  if (!session) return null;
+  if (!session.user) return <SignIn accounts={session.accounts} note={note} done={(user) => { setNote(""); setSession({ user, accounts: true }); }} />;
+  return <Dashboard key={session.user.username} user={session.user} left={() => setSession({ user: null, accounts: true })} />;
+}
+
+function SignIn({ accounts, note, done }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e) {
+    e.preventDefault(); setBusy(true); setError("");
+    try { done((await api("/login", { username, password })).user); } catch (x) { setError(x.message); setPassword(""); setBusy(false); }
+  }
+  return (
+    <main className="signin">
+      <form onSubmit={submit}>
+        <h1>ScamTrap</h1>
+        {accounts ? <p>Sign in to continue.</p> : <p>There are no accounts yet. The README shows how to create one, then reload this page.</p>}
+        <label>Username<input autoFocus required maxLength={40} autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></label>
+        <label>Password<input type="password" required maxLength={200} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        {(error || note) && <p role="alert" className="bad">{error || note}</p>}
+        <button className="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+      </form>
+    </main>
+  );
+}
+
+function Dashboard({ user, left }) {
+  const officer = user.role === "officer";
   const [status, setStatus] = useState(null);
   const [scenarios, setScenarios] = useState([]);
   const [cases, setCases] = useState([]);
   const [current, setCurrent] = useState(null);
-  const [page, setPage] = useState("new");
+  const [page, setPage] = useState(officer ? "new" : "links");
   const [error, setError] = useState("");
   const fail = useCallback((e) => setError(e.message), []);
   const refresh = useCallback(() => api("/cases").then((l) => { setCases(l); return l; }), []);
@@ -35,24 +73,25 @@ export default function App() {
     if (!live) return;
     const t = setInterval(() => {
       if (document.hidden) return;
-      api("/status").then(setStatus).catch(() => setStatus((s) => ({ ...s, telegram: { ...s.telegram, status: "error", detail: "ScamTrap is not running" } })));
-      refresh().catch(() => {});
-      if (current?.channel) api(`/cases/${current.id}`).then((c) => setCurrent((old) => (old?.id === c.id && c.events.length > old.events.length ? c : old))).catch(() => {});
+      api("/status", undefined, { background: true }).then(setStatus).catch(() => setStatus((s) => ({ ...s, telegram: { ...s.telegram, status: "error", detail: "ScamTrap is not running" } })));
+      api("/cases", undefined, { background: true }).then(setCases).catch(() => {});
+      if (current?.channel) api(`/cases/${current.id}`, undefined, { background: true }).then((c) => setCurrent((old) => (old?.id === c.id && c.events.length > old.events.length ? c : old))).catch(() => {});
     }, 1500);
     return () => clearInterval(t);
-  }, [live, current?.id, refresh]);
+  }, [live, current?.id]);
   const update = useCallback((c) => { setCurrent((old) => (old?.id === c.id ? c : old)); refresh(); }, [refresh]);
 
+  async function signOut() { try { await api("/logout", {}); left(); } catch (e) { fail(e); } }
   async function reset() {
     if (!confirm("Delete every case in this demo database?")) return;
-    try { await api("/demo/reset", {}); setCurrent(null); setPage("new"); refresh(); } catch (e) { fail(e); }
+    try { await api("/demo/reset", {}); setCurrent(null); setPage(officer ? "new" : "links"); refresh(); } catch (e) { fail(e); }
   }
 
   return (
     <div className="app">
       <nav>
         <div className="brand">ScamTrap</div>
-        <button className="primary" onClick={() => setPage("new")}>Open a case</button>
+        {officer && <button className="primary" onClick={() => setPage("new")}>Open a case</button>}
         <button className={page === "links" ? "item on" : "item"} onClick={() => setPage("links")}>Links between cases</button>
         <h2>Cases</h2>
         <div className="caselist">
@@ -61,12 +100,14 @@ export default function App() {
               <span>{c.id}. {c.title}</span>
               <small>{label(c.scam_type)}{c.status === "stopped" ? ", stopped" : ""}</small>
               {c.status === "waiting" && <small className="needs">Needs approval</small>}
+              {!officer && c.officer !== "Unassigned" && <small>{c.officer}</small>}
             </button>
           ))}
           {!cases.length && <p className="quiet">None yet</p>}
         </div>
         {status && (
           <footer>
+            <p><b>{user.name}</b>, {user.role} <button className="link" onClick={signOut}>Sign out</button></p>
             {status.telegram && <p className={status.telegram.status === "error" ? "warn" : ""} role="status">
               {status.telegram.status === "connected" ? `Live on Telegram: @${status.telegram.bot}` : status.telegram.detail || "Connecting to Telegram…"}</p>}
             <p>{status.engine === "claude" ? `Moves chosen by ${status.model}` : "Moves chosen by rules, offline"}</p>
@@ -78,9 +119,9 @@ export default function App() {
       </nav>
       <div className="page">
         {error && <div className="error" role="alert">{error}<button className="link" onClick={() => setError("")}>Dismiss</button></div>}
-        {page === "links" && <Links open={open} onError={fail} />}
+        {page === "links" && <Links key={page} open={open} onError={fail} />}
         {page === "new" && <NewCase scenarios={scenarios} done={(c) => { setCurrent(c); setPage("case"); setError(""); refresh(); }} fail={fail} />}
-        {page === "case" && current && <CaseView key={current.id} c={current} status={status} fail={fail} update={update}
+        {page === "case" && current && <CaseView key={current.id} c={current} status={status} fail={fail} update={update} officer={officer}
           script={scenarios.find((s) => s.id === current.scenario_id)?.script || []} />}
       </div>
     </div>
@@ -88,19 +129,17 @@ export default function App() {
 }
 
 function NewCase({ scenarios, done, fail }) {
-  const [officer, setOfficer] = useState("Duty officer");
   const [title, setTitle] = useState("");
   const [source, setSource] = useState("");
-  const create = (b) => api("/cases", { ...b, officer }).then(done).catch(fail);
+  const create = (b) => api("/cases", b).then(done).catch(fail);
   return (
     <main className="new">
       <h1>Open a case</h1>
       <p>The agent only answers people who made contact first. Each case records how that contact reached the police.</p>
-      <label>Supervising officer<input value={officer} maxLength={80} onChange={(e) => setOfficer(e.target.value)} /></label>
       <h2>Use a simulated suspect</h2>
       <div className="scenarios">
         {scenarios.map((s) => (
-          <button key={s.id} disabled={!officer.trim()} onClick={() => create({ title: s.title, intake_source: s.intake, scenario_id: s.id })}>
+          <button key={s.id} onClick={() => create({ title: s.title, intake_source: s.intake, scenario_id: s.id })}>
             <b>{s.title}</b><span>{s.language}, {s.script.length} messages</span><small>{s.intake}</small>
           </button>
         ))}
@@ -109,13 +148,13 @@ function NewCase({ scenarios, done, fail }) {
       <form onSubmit={(e) => { e.preventDefault(); create({ title, intake_source: source }); }}>
         <label>Case title<input required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
         <label>How the contact began<input required minLength={3} maxLength={200} value={source} placeholder="For example: number reported at the help desk" onChange={(e) => setSource(e.target.value)} /></label>
-        <button className="primary" disabled={!officer.trim()}>Open case</button>
+        <button className="primary">Open case</button>
       </form>
     </main>
   );
 }
 
-function CaseView({ c, script, status, update, fail }) {
+function CaseView({ c, script, status, update, fail, officer }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState(null);
   const [playing, setPlaying] = useState(false);
@@ -125,7 +164,6 @@ function CaseView({ c, script, status, update, fail }) {
   const log = useRef(null);
   const active = c.status === "active";
   const unassigned = c.officer === "Unassigned";
-  const [officer, setOfficer] = useState("");
   const outcome = Object.fromEntries(c.events.filter((e) => ["delivered", "delivery_failed", "reply_withheld"].includes(e.type)).map((e) => [e.payload.message_seq, e.type]));
   const delivery = (seq) => ({ delivered: "delivered", delivery_failed: "not delivered", reply_withheld: "not sent" })[outcome[seq]] || "sending";
   const sent = c.events.filter((e) => e.type === "suspect_message").length;
@@ -172,11 +210,11 @@ function CaseView({ c, script, status, update, fail }) {
   return (
     <main className="case">
       <header>
-        <div><h1>{c.title}</h1><p>Case {c.id}. {c.intake_source}. {unassigned ? "No officer yet." : `Supervised by ${c.officer}.`}</p></div>
+        <div><h1>{c.title}</h1><p>Case {c.id}. {c.intake_source}. {unassigned ? "No officer yet." : `Officer in charge: ${c.officer}.`}</p></div>
         <div className="actions">
           <a className="button" href={`/api/cases/${c.id}/report`} target="_blank" rel="noreferrer">Draft report</a>
           {active ? <button className="stop" onClick={stop}>Stop conversation</button>
-            : !unassigned && <button onClick={() => act("/resume")}>Resume</button>}
+            : c.mine && <button onClick={() => act("/resume")}>Resume</button>}
         </div>
       </header>
 
@@ -197,14 +235,14 @@ function CaseView({ c, script, status, update, fail }) {
           {pending && <><div className="msg suspect"><small>Suspect</small><p>{pending}</p></div><p className="system">Agent is writing…</p></>}
         </div>
         <div className="composer">
-          {unassigned ? <form onSubmit={(e) => { e.preventDefault(); act("/approve", { officer }); }}>
-            <p>{c.status === "waiting" ? "The agent has not replied. Read the messages, then decide whether it should." : "You chose not to reply. New messages are still recorded."}</p>
+          {unassigned ? <>
+            <p>{c.status === "waiting" ? "The agent has not replied. Read the messages, then decide whether it should." : "An officer chose not to reply. New messages are still recorded."}</p>
             <div className="row">
-              <input aria-label="Your name" placeholder="Officer's name" required maxLength={80} value={officer} onChange={(e) => setOfficer(e.target.value)} />
-              <button className="primary" disabled={!officer.trim()}>Approve replies</button>
-              {c.status === "waiting" && <button type="button" onClick={() => act("/stop")}>Do not reply</button>}
+              {officer && <button className="primary" onClick={() => act("/approve")}>Approve replies</button>}
+              {c.status === "waiting" && <button onClick={() => act("/stop")}>Do not reply</button>}
             </div>
-          </form> : active && c.channel ? <p>Live chat. New messages appear here on their own.</p> : !active ? <p>This conversation is stopped. The agent will not reply until an officer resumes it.</p> : <>
+          </> : !c.mine ? <p>You can read this case{active ? " and stop the conversation" : ""}. {c.officer} is in charge of it.</p>
+            : active && c.channel ? <p>Live chat. New messages appear here on their own.</p> : !active ? <p>This conversation is stopped. The agent will not reply until an officer resumes it.</p> : <>
             {left.length > 0 && <div className="row">
               <button className="primary" disabled={!!pending || playing} onClick={() => send(left[0])}>Send next scripted message</button>
               {playing ? <button onClick={() => { play.current = false; }}>Pause script</button>
@@ -234,13 +272,13 @@ function CaseView({ c, script, status, update, fail }) {
             <div key={i.id} className={`ident ${i.review} ${i.also_in.length ? "linked" : ""}`}>
               <div className="mono">{safe(i.kind, i.value)}</div>
               <small>{label(i.kind)}, {Math.round(i.confidence * 100)}% extraction confidence. <button className="link" onClick={() => jump(i.event_seq)}>Entry {i.event_seq}</button></small>
-              {i.also_in.length > 0 && <b>Also in case {i.also_in.join(", ")}</b>}
-              <div className="row">
+              {i.also_in.length > 0 && <b>Also in case {i.also_in.map((o) => (o.held_by ? `${o.id} (held by ${o.held_by})` : o.id)).join(", ")}</b>}
+              {!c.mine ? <small>Review: {i.review}</small> : <div className="row">
                 {["confirmed", "rejected"].map((r) => (
                   <button key={r} aria-pressed={i.review === r} onClick={() => act(`/identifiers/${i.id}/review`, { review: i.review === r ? "pending" : r })}>
                     {r === "confirmed" ? "Confirm" : "Reject"}</button>
                 ))}
-              </div>
+              </div>}
             </div>
           ))}
         </section>
@@ -255,7 +293,7 @@ function CaseView({ c, script, status, update, fail }) {
           <h2>Evidence log</h2>
           <div className="row">
             <button onClick={verify}>Check integrity</button>
-            {status?.demo && <button disabled={!sent} onClick={tamper}>{c.altered ? "Undo alteration" : "Alter a message (demo)"}</button>}
+            {status?.demo && c.mine && <button disabled={!sent} onClick={tamper}>{c.altered ? "Undo alteration" : "Alter a message (demo)"}</button>}
           </div>
           {check && <p role="status" className={check.ok ? "ok" : "bad"}>
             {check.ok ? `All ${check.events} entries match their hashes.` : `Failed at entry ${check.broken_at}. ${check.reason}.`}</p>}

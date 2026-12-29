@@ -21,6 +21,7 @@ class Case(Base):
     title: Mapped[str] = mapped_column(String(120))
     intake_source: Mapped[str] = mapped_column(String(200))
     officer: Mapped[str] = mapped_column(String(80))
+    owner_id: Mapped[int | None] = mapped_column(Integer)  # the officer's account
     scenario_id: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(12), default="active")
     created_at: Mapped[str] = mapped_column(String(40))
@@ -63,6 +64,36 @@ class Identifier(Base):
     review: Mapped[str] = mapped_column(String(10), default="pending")
 
 
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    role: Mapped[str] = mapped_column(String(12))
+    password: Mapped[str] = mapped_column(String(200))  # salt$scrypt
+    active: Mapped[bool] = mapped_column(default=True)
+
+
+class Login(Base):
+    """A signed-in browser. Only a hash of its cookie is stored."""
+    __tablename__ = "logins"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created: Mapped[float] = mapped_column(Float(53))
+    last_used: Mapped[float] = mapped_column(Float(53))
+
+
+class AccessLog(Base):
+    __tablename__ = "access_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[str] = mapped_column(String(40))
+    username: Mapped[str] = mapped_column(String(40))
+    event: Mapped[str] = mapped_column(String(30))
+
+
+ACCOUNT_TABLES = {"users", "logins", "access_log"}
+
+
 class TelegramChat(Base):
     """Which case a Telegram chat belongs to, and the last reply handed to Telegram."""
     __tablename__ = "telegram_chats"
@@ -82,7 +113,9 @@ class TelegramOffset(Base):
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
-    # Databases made before live chats existed lack this column.
-    if "channel" not in {c["name"] for c in inspect(engine).get_columns("cases")}:
-        with engine.begin() as c:
-            c.execute(text("ALTER TABLE cases ADD COLUMN channel VARCHAR(12)"))
+    # Databases made by earlier versions lack these columns.
+    have = {c["name"] for c in inspect(engine).get_columns("cases")}
+    for name, kind in (("channel", "VARCHAR(12)"), ("owner_id", "INTEGER")):
+        if name not in have:
+            with engine.begin() as c:
+                c.execute(text(f"ALTER TABLE cases ADD COLUMN {name} {kind}"))

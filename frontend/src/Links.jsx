@@ -10,6 +10,7 @@ export default function Links({ open, onError }) {
   if (!net) return <p className="pad">Loading links…</p>;
 
   const ids = net.identifiers.filter((i) => i.shared || !onlyShared).sort((a, b) => b.shared - a.shared);
+  const held = Object.fromEntries(net.cases.map((c) => [c.id, c.held_by]));
   const caseY = Object.fromEntries(net.cases.map((c, n) => [c.id, n * ROW + ROW / 2]));
   const height = Math.max(net.cases.length, ids.length, 1) * ROW;
 
@@ -27,11 +28,11 @@ export default function Links({ open, onError }) {
                 d={`M${BOX} ${caseY[c]} C${W / 2} ${caseY[c]} ${W / 2} ${n * ROW + ROW / 2} ${W - BOX} ${n * ROW + ROW / 2}`} />
             )))}
             {net.cases.map((c) => (
-              <g key={c.id} transform={`translate(0 ${caseY[c.id] - 24})`} className="node case" tabIndex="0" role="button"
-                onClick={() => open(c.id)} onKeyDown={(e) => e.key === "Enter" && open(c.id)}>
+              <g key={c.id} transform={`translate(0 ${caseY[c.id] - 24})`} className={c.held_by ? "node" : "node case"}
+                {...(!c.held_by && { tabIndex: 0, role: "button", onClick: () => open(c.id), onKeyDown: (e) => e.key === "Enter" && open(c.id) })}>
                 <rect width={BOX} height="48" rx="4" />
-                <text x="12" y="20" className="strong">Case {c.id}: {c.title.length > 30 ? c.title.slice(0, 29) + "…" : c.title}</text>
-                <text x="12" y="38">{label(c.scam_type)}</text>
+                <text x="12" y="20" className="strong">Case {c.id}: {c.held_by ? "another officer’s case" : c.title.length > 30 ? c.title.slice(0, 29) + "…" : c.title}</text>
+                <text x="12" y="38">{c.held_by ? `Ask ${c.held_by}` : label(c.scam_type)}</text>
               </g>
             ))}
             {ids.map((i, n) => (
@@ -51,7 +52,7 @@ export default function Links({ open, onError }) {
           <h2>Profile {p.id}</h2>
           <p>{p.case_ids.length} cases are joined by {p.shared.length} shared identifier{p.shared.length > 1 ? "s" : ""}. This is a lead, not proof that one person is behind them.</p>
           <dl>
-            <dt>Cases</dt><dd>{p.case_ids.map((c) => <button key={c} className="link" onClick={() => open(c)}>Case {c}</button>)}</dd>
+            <dt>Cases</dt><dd>{p.case_ids.map((c) => held[c] ? <span key={c}>Case {c} (ask {held[c]}) </span> : <button key={c} className="link" onClick={() => open(c)}>Case {c}</button>)}</dd>
             <dt>Scam types</dt><dd>{p.scam_types.map(label).join(", ") || "Not classified"}</dd>
             <dt>Tactics</dt><dd>{p.tactics.map(label).join(", ")}</dd>
             <dt>Languages</dt><dd>{p.languages.map(label).join(", ")}</dd>

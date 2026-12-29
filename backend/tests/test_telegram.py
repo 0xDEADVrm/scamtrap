@@ -103,7 +103,7 @@ def wait_case(api, check, case_id=1):
 
 
 def approve(api, case_id=1):
-    r = api.post(f"/api/cases/{case_id}/approve", json={"officer": "SI Test"})
+    r = api.post(f"/api/cases/{case_id}/approve")
     assert r.status_code == 200, r.text
 
 
@@ -194,7 +194,8 @@ def test_blocked_bot_is_reported(api, tg, connect):
 def test_dashboard_cannot_add_words_to_a_live_chat(api, tg, connect):
     connect()
     tg.say("hello")
-    wait_case(api, lambda c: True)
+    wait_case(api, lambda c: "analysis" in types(c))
+    approve(api)
     assert api.post("/api/cases/1/messages", json={"text": "fake"}).status_code == 409
 
 
@@ -210,3 +211,14 @@ def test_bad_token_stops_and_is_never_logged(api, tg, connect, caplog):
     b.halt.set()
     t.join(5)
     assert bad not in caplog.text and bad not in str(api.get("/api/status").json())
+
+
+def test_new_chat_is_open_to_officers_until_one_takes_it(api, other, boss, tg, connect):
+    connect()
+    tg.say("hello")
+    wait_case(api, lambda c: "analysis" in types(c))
+    assert len(other.get("/api/cases").json()) == 1
+    assert boss.post("/api/cases/1/approve").status_code == 403
+    assert other.post("/api/cases/1/approve").status_code == 200
+    assert api.get("/api/cases/1").status_code == 404 and api.post("/api/cases/1/approve").status_code == 404
+    wait_case(other, lambda c: "delivered" in types(c))

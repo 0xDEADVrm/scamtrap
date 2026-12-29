@@ -10,6 +10,8 @@ EVIDENCE_KEY = os.getenv("EVIDENCE_KEY", DEFAULT_KEY)
 DEMO_MODE = os.getenv("DEMO_MODE", "true").lower() == "true"
 # Accept made-up phone numbers starting with 5, which Indian mobile numbers never do.
 TEST_NUMBERS = os.getenv("TEST_NUMBERS", str(DEMO_MODE)).lower() == "true"
+# Set when the dashboard is served over HTTPS, so the sign-in cookie is never sent without it.
+HTTPS = os.getenv("HTTPS", "false").lower() == "true"
 # Live chat. Without a token the Telegram connection stays off.
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_API = os.getenv("TELEGRAM_API", "https://api.telegram.org")

@@ -29,12 +29,12 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:t
 td:last-child{min-width:70px}.blank{border-bottom:1px solid #17202e;display:inline-block;min-width:240px}@media print{body{margin:0}h2{break-after:avoid}tr{break-inside:avoid}}"""
 
 
-def render(db, case) -> str:
+def render(db, case, sees) -> str:
     e = lambda x: escape(str(x))
     ids = list(db.scalars(select(Identifier).where(Identifier.case_id == case.id).order_by(Identifier.id)))
-    evs, check, net = evidence.events(db, case.id), evidence.verify(db, case), network.build(db)
+    evs, check, net = evidence.events(db, case.id), evidence.verify(db, case), network.build(db, sees)
     linked = [i for i in net["identifiers"] if i["shared"] and case.id in i["case_ids"]]
-    titles = {c["id"]: c["title"] for c in net["cases"]}
+    titles = {c["id"]: c["title"] or f"held by {c['held_by']}" for c in net["cases"]}
 
     def table(head, rows, empty):
         if not rows:
@@ -68,7 +68,7 @@ def render(db, case) -> str:
 <tr><th>Suspected scam type</th><td>{label(case.scam_type)}</td></tr>
 <tr><th>How the contact began</th><td>{e(case.intake_source)}</td></tr>
 {account}
-<tr><th>Supervising officer</th><td>{e(case.officer)}</td></tr>
+<tr><th>Officer in charge</th><td>{e(case.officer)}</td></tr>
 <tr><th>Opened</th><td>{ist(case.created_at)}</td></tr>
 <tr><th>Status</th><td>{label(case.status)}</td></tr>
 <tr><th>Tactics seen</th><td>{"<br>".join(f"{label(t)} (entries {', '.join(map(str, s))})" for t, s in case.tactics.items()) or "None"}</td></tr></table>

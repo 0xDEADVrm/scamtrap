@@ -27,6 +27,8 @@ nav small,nav .quiet{color:#b9c6dd;display:block}nav .quiet{padding-left:8px}
 nav .needs{color:#ffd58a;font-weight:600}
 nav footer{font-size:14px;color:#b9c6dd;padding:8px}nav footer .link{color:#fff;margin-top:6px}nav .warn{color:#ffd58a}
 .page{display:flex;flex-direction:column;min-height:0;overflow:auto}
+.signin{min-height:100vh;display:grid;place-items:center;padding:16px}.signin form{width:min(360px,100%);display:grid;gap:14px;background:var(--card);border:1px solid var(--line);padding:28px}
+.signin .bad{margin:0}
 .pad{padding:24px}
 .error{background:var(--badbg);padding:10px 24px;display:flex;justify-content:space-between;gap:12px}
 .new,.links{padding:28px 32px;max-width:960px}

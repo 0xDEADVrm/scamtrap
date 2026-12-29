@@ -140,7 +140,7 @@ def test_messages_sent_during_a_reply_are_kept_and_answered_once(api, play, monk
 
 
 def test_no_payment_questions_without_signs_of_a_scam(api):
-    i = api.post("/api/cases", json={"title": "t", "intake_source": "desk", "officer": "o"}).json()["id"]
+    i = api.post("/api/cases", json={"title": "t", "intake_source": "desk"}).json()["id"]
     for text in ("Amma send Rs 500 to my account please", "bus ticket amma", "Rs 500 only"):
         c = api.post(f"/api/cases/{i}/messages", json={"text": text}).json()
     assert goals(c) == ["clarify", "clarify", "disengage"]
