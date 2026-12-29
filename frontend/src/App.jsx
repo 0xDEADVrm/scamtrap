@@ -51,7 +51,7 @@ export default function App() {
         </div>
         {status && (
           <footer>
-            <p>{status.engine === "claude" ? `Replies: ${status.model}` : "Replies: built-in, offline"}</p>
+            <p>{status.engine === "claude" ? `Moves chosen by ${status.model}` : "Moves chosen by rules, offline"}</p>
             {status.demo && <p>Demo mode, simulated data only</p>}
             {status.default_key && <p className="warn">Evidence key is the demo default</p>}
             {status.demo && <button className="link" onClick={reset}>Reset demo</button>}

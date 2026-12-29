@@ -1,7 +1,8 @@
 import threading
 from types import SimpleNamespace
+from typing import get_args
 
-from app import agent, config, llm, main
+from app import agent, config, llm, main, replies
 
 
 def goals(case):
@@ -45,7 +46,9 @@ def test_cases_link_and_rejecting_removes_link(api, play):
 def test_stop_blocks_messages_and_resume_allows(api, play):
     i = play("kyc", 1)["id"]
     assert api.post(f"/api/cases/{i}/stop").json()["status"] == "stopped"
-    assert api.post(f"/api/cases/{i}/messages", json={"text": "hello"}).status_code == 409
+    c = api.post(f"/api/cases/{i}/messages", json={"text": "call 5559998887"}).json()
+    # Still recorded and analysed, but not answered.
+    assert c["events"][-1]["type"] == "reply_withheld" and c["identifiers"][-1]["value"] == "+915559998887"
     api.post(f"/api/cases/{i}/resume")
     assert api.post(f"/api/cases/{i}/messages", json={"text": "hello"}).status_code == 200
 
@@ -64,11 +67,13 @@ def test_stop_during_generation_withholds_reply(api, play, monkeypatch):
     t = threading.Thread(target=lambda: res.update(r=api.post(f"/api/cases/{i}/messages", json={"text": "udane panam anuppunga"})))
     t.start()
     assert started.wait(5)
-    assert api.post(f"/api/cases/{i}/messages", json={"text": "second"}).status_code == 409
+    assert api.post(f"/api/cases/{i}/messages", json={"text": "second"}).status_code == 200
     assert api.post(f"/api/cases/{i}/stop").status_code == 200
     release.set()
     t.join()
-    assert res["r"].json()["events"][-1]["type"] == "reply_withheld"
+    c = res["r"].json()
+    assert "second" in [e["payload"].get("text") for e in c["events"]]
+    assert c["events"][-1]["type"] == "reply_withheld"
     assert api.get(f"/api/cases/{i}/verify").json()["ok"]
 
 
@@ -110,36 +115,77 @@ def test_prompt_injection_stays_in_persona(api, play):
     assert goals(c)[-1] == "deflect_probe" and "probing_the_agent" in c["tactics"]
 
 
-def fake_claude(monkeypatch, reply, ids=(), stop="end_turn"):
-    turn = llm.Turn(scam_type="digital_arrest", identifiers=list(ids), reply=reply)
-    calls = []
+def test_messages_sent_during_a_reply_are_kept_and_answered_once(api, play, monkeypatch):
+    i = play("digital_arrest", 1)["id"]
+    started, release = threading.Event(), threading.Event()
+
+    class Slow:
+        def invoke(self, s):
+            started.set()
+            release.wait(5)
+            return agent.GRAPH.invoke(s)
+    monkeypatch.setattr(main, "GRAPH", Slow())
+    res = {}
+    t = threading.Thread(target=lambda: res.update(r=api.post(f"/api/cases/{i}/messages", json={"text": "hello"})))
+    t.start()
+    assert started.wait(5)
+    for text in ("call 5551112223", "pay to a.b@demoupi", "udane"):
+        assert api.post(f"/api/cases/{i}/messages", json={"text": text}).status_code == 200
+    release.set()
+    t.join()
+    c = res["r"].json()
+    assert {x["value"] for x in c["identifiers"]} == {"+915551112223", "a.b@demoupi"}
+    assert len(goals(c)) == 3  # first message, "hello", then one reply to the burst of three
+    assert api.get(f"/api/cases/{i}/verify").json()["ok"]
+
+
+def test_no_payment_questions_without_signs_of_a_scam(api):
+    i = api.post("/api/cases", json={"title": "t", "intake_source": "desk", "officer": "o"}).json()["id"]
+    for text in ("Amma send Rs 500 to my account please", "bus ticket amma", "Rs 500 only"):
+        c = api.post(f"/api/cases/{i}/messages", json={"text": text}).json()
+    assert goals(c) == ["clarify", "clarify", "disengage"]
+
+
+def test_direct_questions_are_answered(api, play):
+    i = play("digital_arrest", 1)["id"]
+    c = api.post(f"/api/cases/{i}/messages", json={"text": "What is your name?"}).json()
+    assert last_reply(c)["text"].startswith(("I am Lakshmi", "En peru Lakshmi"))
+
+
+def fake_claude(monkeypatch, aim="stall", answer="none", ids=(), stop="end_turn", scam_type="digital_arrest"):
+    turn = llm.Turn(scam_type=scam_type, identifiers=list(ids), aim=aim, answer=answer)
 
     def parse(**kw):
-        calls.append(kw)
         return SimpleNamespace(stop_reason=stop, parsed_output=turn)
     monkeypatch.setattr(config, "ENGINE", "claude")
     monkeypatch.setattr(llm, "_client", SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse))))
-    return calls
 
 
 def last_reply(c):
     return [e for e in c["events"] if e["type"] == "agent_message"][-1]["payload"]
 
 
-def test_model_reply_is_used_and_made_up_identifiers_are_dropped(play, monkeypatch):
-    fake_claude(monkeypatch, "Please wait, I am looking.", [{"kind": "upi", "value": "fake@demoupi"}])
+def test_model_chooses_the_move_and_made_up_identifiers_are_dropped(play, monkeypatch):
+    fake_claude(monkeypatch, "stall", "name", [{"kind": "upi", "value": "fake@demoupi"}])
     c = play("digital_arrest", 1)
-    assert last_reply(c)["engine"] == "claude" and last_reply(c)["text"].startswith("Please wait")
+    r = last_reply(c)
+    assert r["engine"] == "claude" and r["goal"] == "stall" and r["text"].startswith("En peru Lakshmi")
     assert c["identifiers"] == []
 
 
-def test_unsafe_model_reply_is_replaced(play, monkeypatch):
-    fake_claude(monkeypatch, "My OTP is 482913")
+def test_model_has_no_way_to_write_text():
+    assert set(llm.Turn.model_fields) == {"scam_type", "identifiers", "aim", "answer"}
+    assert set(get_args(llm.Aim)) == set(replies.GOALS)
+    assert set(get_args(llm.Answer)) == {"none", *replies.ANSWERS["en"]}
+
+
+def test_model_cannot_raise_payment_early(play, monkeypatch):
+    fake_claude(monkeypatch, "get_payment_route")
     r = last_reply(play("digital_arrest", 1))
-    assert r["engine"] == "offline" and "482913" not in r["text"] and "Draft blocked" in r["notes"][0]
+    assert r["goal"] == "get_callback" and "too early" in r["notes"][0]
 
 
 def test_model_refusal_falls_back(play, monkeypatch):
-    fake_claude(monkeypatch, "x", stop="refusal")
+    fake_claude(monkeypatch, stop="refusal")
     r = last_reply(play("digital_arrest", 1))
     assert r["engine"] == "offline" and "refusal" in r["notes"][0]

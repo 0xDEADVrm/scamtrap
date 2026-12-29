@@ -71,14 +71,43 @@ def language(text: str, current: str = "en") -> str | None:
     return "en" if latin > 5 else None
 
 
-def scores(text: str) -> dict[str, int]:
+# Wording typical of genuine notices. It lowers one message's weight and does not
+# clear a chat, because scammers copy these phrases too.
+NOTICE = re.compile(r"(never|do not|don'?t) share|(at|visit) (your|the|our|any) [\w ]{0,12}(branch|office)|for maintenance|"
+                    r"was processed|statement is ready|verification (tomorrow|on)|\bnews\b", re.I)
+
+
+def signals(text: str) -> dict[str, list[int]]:
+    """Which rules matched, per scam type. Kept per case, so repeating one word
+    many times does not add up to a scam."""
     text = normalise(text)
+    if NOTICE.search(text):
+        return {}
     out = {}
     for name, rules in SCAM_TYPES.items():
-        total = sum(w for rx, w in rules if re.search(rx, text, re.I | re.S))
-        if total:
-            out[name] = total
+        if hit := [i for i, (rx, _) in enumerate(rules) if re.search(rx, text, re.I | re.S)]:
+            out[name] = hit
     return out
+
+
+def merge(a: dict, b: dict) -> dict:
+    return {k: sorted({*a.get(k, []), *b.get(k, [])}) for k in {*a, *b}}
+
+
+def totals(sig: dict[str, list[int]]) -> dict[str, int]:
+    return {k: sum(SCAM_TYPES[k][i][1] for i in v) for k, v in sorted(sig.items())}
+
+
+def scores(text: str) -> dict[str, int]:
+    return totals(signals(text))
+
+
+PRESSURE = {"impersonating_authority", "threat", "isolation", "urgency", "reward_promise", "credential_request", "remote_access"}
+
+
+def looks_like_scam(scam_type: str, seen_tactics) -> bool:
+    """Needed before the agent may ask anyone where money should go."""
+    return scam_type != "unclassified" or len(PRESSURE & set(seen_tactics)) >= 3
 
 
 def tactics(text: str) -> list[str]:

@@ -1,5 +1,5 @@
 import threading
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from . import config, evidence, network, report
-from .agent import GRAPH
+from .agent import GRAPH, analyse
 from .db import Base, Case, Event, Identifier, Session, engine, init_db
 from .replies import GOALS, PERSONA
 from .scenarios import SCENARIOS
@@ -18,10 +18,11 @@ from .scenarios import SCENARIOS
 app = FastAPI(title="ScamTrap prototype")
 init_db()
 
-# write_lock covers short database writes only. turn_locks cover a whole agent
-# turn, so an officer can stop a case while a reply is still being written.
+# write_lock covers short database work only, so an officer can stop a case while
+# a reply is being written. busy holds the cases with a reply in progress. Both live
+# in memory: run one server process.
 write_lock = threading.RLock()
-turn_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
+busy: set[int] = set()
 tampered: dict[int, tuple[int, dict]] = {}
 
 
@@ -107,58 +108,89 @@ def read_case(case_id: int):
         return view(db, get_case(db, case_id))
 
 
+def pending_messages(events: list[Event]) -> list[Event]:
+    done = {e.payload["message_seq"] for e in events if e.type == "analysis"}
+    return [e for e in events if e.type == "suspect_message" and e.seq not in done]
+
+
+def turn_state(db, case: Case, events: list[Event], message: Event) -> dict:
+    before = [e for e in events if e.type in ("suspect_message", "agent_message") and e.seq < message.seq]
+    return {
+        "text": message.payload["text"], "scores": case.scores, "money_demanded": case.money_demanded,
+        "language": case.language, "seen_tactics": list(case.tactics),
+        "known_kinds": list(db.scalars(select(Identifier.kind).where(Identifier.case_id == case.id))),
+        "transcript": [{"from": "suspect" if e.type == "suspect_message" else "you", "text": e.payload["text"]} for e in before],
+        "goal_counts": dict(Counter(e.payload["goal"] for e in events if e.type == "agent_message")),
+    }
+
+
+def save_analysis(db, case: Case, seq: int, out: dict) -> None:
+    case.scores, case.scam_type = out["scores"], out["scam_type"]
+    case.language, case.money_demanded = out["language"], out["money_demanded"]
+    merged = {k: list(v) for k, v in case.tactics.items()}
+    for t in out["tactics"]:
+        merged.setdefault(t, []).append(seq)
+    case.tactics = merged
+    have = {(i.kind, i.value) for i in db.scalars(select(Identifier).where(Identifier.case_id == case.id))}
+    new = [h for h in out["hits"] if (h.kind, h.value) not in have]
+    for h in new:
+        db.add(Identifier(case_id=case.id, kind=h.kind, value=h.value, link_key=h.link_key,
+                          confidence=h.confidence, source=h.source, event_seq=seq, review="pending"))
+    evidence.append(db, case, "analysis", {
+        "message_seq": seq, "scam_type": out["scam_type"], "tactics": out["tactics"],
+        "identifiers": [{"kind": h.kind, "value": h.value, "source": h.source} for h in new]})
+    db.flush()
+
+
 @app.post("/api/cases/{case_id}/messages")
 def receive(case_id: int, body: Incoming):
+    """Record first, always. If a reply is already being written, the request that
+    is writing it also handles this message, so a burst gets one combined answer."""
     if not body.text.strip():
         raise HTTPException(422, "Message is empty")
-    lock = turn_locks[case_id]
-    if not lock.acquire(blocking=False):
-        raise HTTPException(409, "The agent is still answering the last message")
-    try:
-        with write_lock, Session() as db:
-            case = get_case(db, case_id)
-            if case.status != "active":
-                raise HTTPException(409, "This case is stopped")
-            history = evidence.events(db, case_id)
-            # Record what arrived before doing anything with it.
-            seq = evidence.append(db, case, "suspect_message", {"text": body.text}).seq
-            known = db.scalars(select(Identifier.kind).where(Identifier.case_id == case_id)).all()
-            state = {
-                "text": body.text, "scores": case.scores, "money_demanded": case.money_demanded,
-                "language": case.language, "known_kinds": list(known),
-                "transcript": [{"from": "suspect" if e.type == "suspect_message" else "you", "text": e.payload["text"]}
-                               for e in history if e.type in ("suspect_message", "agent_message")],
-                "goal_counts": dict(Counter(e.payload["goal"] for e in history if e.type == "agent_message")),
-            }
-            db.commit()
-
-        out = GRAPH.invoke(state)
-
-        with write_lock, Session() as db:
-            case = get_case(db, case_id)
-            case.scores, case.scam_type = out["scores"], out["scam_type"]
-            case.language, case.money_demanded = out["language"], out["money_demanded"]
-            merged = {k: list(v) for k, v in case.tactics.items()}
-            for t in out["tactics"]:
-                merged.setdefault(t, []).append(seq)
-            case.tactics = merged
-            have = {(i.kind, i.value) for i in db.scalars(select(Identifier).where(Identifier.case_id == case_id))}
-            new = [h for h in out["hits"] if (h.kind, h.value) not in have]
-            for h in new:
-                db.add(Identifier(case_id=case_id, kind=h.kind, value=h.value, link_key=h.link_key,
-                                  confidence=h.confidence, source=h.source, event_seq=seq, review="pending"))
-            evidence.append(db, case, "analysis", {
-                "message_seq": seq, "scam_type": out["scam_type"], "tactics": out["tactics"],
-                "identifiers": [{"kind": h.kind, "value": h.value, "source": h.source} for h in new]})
-            if case.status == "active":
-                evidence.append(db, case, "agent_message", {
-                    "text": out["reply"], "goal": out["goal"], "engine": out["engine"], "notes": out["notes"]})
-            else:
-                evidence.append(db, case, "reply_withheld", {"reason": "Officer stopped the case first"})
-            db.commit()
+    with write_lock, Session() as db:
+        case = get_case(db, case_id)
+        evidence.append(db, case, "suspect_message", {"text": body.text})
+        db.commit()
+        if case_id in busy:
             return view(db, case)
+        busy.add(case_id)
+    try:
+        while True:
+            with write_lock, Session() as db:
+                case = get_case(db, case_id)
+                events = evidence.events(db, case_id)
+                todo = pending_messages(events)
+                if not todo:
+                    # Released under the same lock that records messages, so none can slip between.
+                    busy.discard(case_id)
+                    return view(db, case)
+                active = case.status == "active"
+                for message in todo[:-1] if active else todo:
+                    save_analysis(db, case, message.seq, analyse(turn_state(db, case, events, message)))
+                if not active:
+                    evidence.append(db, case, "reply_withheld", {"reason": "The case is stopped"})
+                    db.commit()
+                    continue
+                message = todo[-1]
+                state = turn_state(db, case, events, message)
+                seq = message.seq
+                db.commit()
+
+            out = GRAPH.invoke(state)
+
+            with write_lock, Session() as db:
+                case = get_case(db, case_id)
+                save_analysis(db, case, seq, out)
+                if case.status == "active":
+                    evidence.append(db, case, "agent_message", {
+                        "text": out["reply"], "goal": out["goal"], "engine": out["engine"], "notes": out["notes"]})
+                else:
+                    evidence.append(db, case, "reply_withheld", {"reason": "Officer stopped the case first"})
+                db.commit()
     finally:
-        lock.release()
+        with write_lock:
+            busy.discard(case_id)
 
 
 def set_status(case_id: int, new: str, event: str):

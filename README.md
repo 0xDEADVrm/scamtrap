@@ -35,21 +35,28 @@ This uses a local SQLite file. For PostgreSQL, run `docker compose up --build` f
 
 - **analyse**: patterns and keyword rules find identifiers, scam type, tactics and language.
 - **plan**: picks the next aim from what is still missing. It never raises money before the suspect does.
-- **respond**: a built-in reply, or Claude when enabled.
-- **guard**: blocks replies with numbers, payment claims, credentials or role reveals.
+- **respond**: sends wording from a library of approved replies. With Claude enabled, the model reads the chat and
+  picks the move, and still cannot write text to the suspect.
+- **guard**: a backstop that catches unsafe edits to that library.
+
+We first let the model write replies behind word filters. On 25 fresh unsafe sentences the filters stopped only 4,
+so free writing was removed. The cost is variety: a long chat will repeat itself.
+
+A message is recorded before anything else happens. Messages that arrive while a reply is being prepared are kept,
+analysed and answered together.
 
 Every message, decision and officer action goes into an HMAC-SHA256 chained log. The transcript is read from that log.
 
-## Use Claude for replies
+## Use Claude to choose the moves
 
 Set `SCAMTRAP_ENGINE=claude`, then sign in: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`
 
 The default model is `claude-opus-5-6` (change it with `SCAMTRAP_MODEL`). It requires 30-day data retention at the provider.
-If the model fails, declines or writes something unsafe, the built-in reply is used and the log says so.
+If the model fails or declines, the rules carry on alone and the log says so. This mode has not been tested against the real API yet.
 Messages are sent to an outside provider in this mode, so do not use it with real case data without approval.
 
-To check the live replies, run this from `backend/` with a key set. It makes about 20 paid calls and saves every
-reply to `live_check.md` for a person to read:
+To check the live model, run this from `backend/` with a key set. It makes about 23 paid calls and saves every
+turn to `live_check.md` for a person to read:
 
 ```bash
 .venv/bin/python -m eval.live_check
@@ -65,8 +72,19 @@ cd backend && .venv/bin/python -m pytest -q
 cd backend && .venv/bin/python -m eval.run_eval
 ```
 
-First-run result of the rules on 40 synthetic messages: identifier precision 20/20, recall 20/21, scam type 33/40,
-false alarms 0/7. We wrote these messages ourselves, so quote this as a prototype check, not field accuracy.
+```bash
+cd backend && .venv/bin/python -m eval.run_attacks
+```
+
+| Check (we wrote every example) | First version | Now |
+|---|---|---|
+| Plain identifiers found, 40 messages | 20 of 21 | 21 of 21, after tuning on them |
+| Scam type correct, 40 messages | 33 of 40 | 33 of 40 |
+| Disguised identifiers, fresh set | not run | **4 of 9** on first try, 6 of 9 after more fixes |
+| Harmless chats left alone, held-out set | 4 of 10 | 9 of 10 |
+| Harmless chats left alone, fresh set | not run | 8 of 8 |
+
+Quote the fresh numbers. The others were seen while the rules were being written. None of this is field accuracy.
 
 ## Settings
 
@@ -81,5 +99,8 @@ false alarms 0/7. We wrote these messages ourselves, so quote this as a prototyp
 
 - No login or officer roles. Keep it on one machine.
 - The hash chain shows later changes. It cannot prove a message was genuine when it arrived, and anyone holding the key could rebuild it.
-- Rules miss numbers written as words and unfamiliar phrasing.
+- Rules miss some disguised identifiers and unfamiliar phrasing. Images, QR codes and voice are not read at all.
+- A suspect can name an innocent person's account. Officers must review every identifier and link.
+- Run one server process. Locks are held in memory.
+- There is no independent timestamp on the evidence log.
 - Real deployment needs legal approval, a data retention policy and approved messaging channels.

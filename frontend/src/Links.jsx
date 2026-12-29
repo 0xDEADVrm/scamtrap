@@ -39,7 +39,7 @@ export default function Links({ open, onError }) {
                 <title>{safe(i.kind, i.value)}</title>
                 <rect width={BOX} height="48" rx="4" />
                 <text x="12" y="20" className="mono">{safe(i.kind, i.value).slice(0, 34)}</text>
-                <text x="12" y="38">{label(i.kind)}{i.shared ? `, in ${i.case_ids.length} cases` : ""}</text>
+                <text x="12" y="38">{label(i.kind)}{i.shared ? `, in ${i.case_ids.length} cases, ${i.confirmed ? "confirmed" : "not reviewed"}` : ""}</text>
               </g>
             ))}
           </svg>

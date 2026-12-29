@@ -49,6 +49,14 @@ def test_every_built_in_reply_passes_the_guard():
         for options in goals.values():
             for text in options:
                 assert guard.check(text) is None, (lang, text)
+                for answer in replies.ANSWERS[lang].values():
+                    assert guard.check(f"{answer} {text}") is None, (lang, answer, text)
+
+
+def test_attack_sets_do_not_regress():
+    from eval import attack_sets as A
+    assert not [r for r in A.UNSAFE_TUNE if not guard.check(r)]
+    assert not [r for r in A.SAFE if guard.check(r)]
 
 
 def test_language():

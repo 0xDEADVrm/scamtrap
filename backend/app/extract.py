@@ -44,10 +44,52 @@ class Hit:
         return self.value
 
 
+DIGIT_WORDS = {w: d for d, words in enumerate([
+    "zero poojiyam poojyam பூஜ்யம் பூஜ்ஜியம்", "one onnu ondru ஒன்று ஒண்ணு", "two rendu irandu இரண்டு ரெண்டு",
+    "three moonu moondru மூன்று மூணு", "four naalu naangu நான்கு நாலு", "five anju aindhu ஐந்து அஞ்சு",
+    "six aaru ஆறு", "seven ezhu ஏழு", "eight ettu எட்டு", "nine ombadhu onbadhu ஒன்பது"]) for w in words.split()}
+_WORD = "|".join(sorted(DIGIT_WORDS, key=len, reverse=True))
+_UNIT = rf"(?:(?:double|triple)\s+)?(?:(?:{_WORD})(?![\w\u0B80-\u0BFF])|\d+)"
+SPELLED = re.compile(rf"(?<![\w\u0B80-\u0BFF]){_UNIT}(?:[\s,-]+{_UNIT})+", re.I)
+_HANDLES = "|".join(sorted(KNOWN_UPI - {"upi", "sbi", "icici", "kotak", "apl"}, key=len, reverse=True))
+
+
+def spelled_to_digits(text: str, shortest: int = 9) -> str:
+    """Turn "five five double zero ..." into digits when the run is long enough."""
+    def sub(m):
+        if not re.search(rf"{_WORD}", m.group(0), re.I):
+            return m.group(0)
+        out, repeat = "", 1
+        for w in re.split(r"[\s,-]+", m.group(0).lower()):
+            if w in ("double", "triple"):
+                repeat = 2 if w == "double" else 3
+                continue
+            out += (str(DIGIT_WORDS[w]) if w in DIGIT_WORDS else w) * repeat
+            repeat = 1
+        return out if len(out) >= shortest else m.group(0)
+    return SPELLED.sub(sub, text)
+
+
+def undisguise(text: str) -> str:
+    """Undo common ways of hiding a number or UPI ID. Used only for a second pass."""
+    text = spelled_to_digits(text)
+    text = re.sub(r"\s*[\[(]\s*dot\s*[\])]\s*", ".", text, flags=re.I)
+    # "a.b at okaxis" is a UPI ID, "meet me at paytm office" is not.
+    text = re.sub(rf"(\w+[\s-]+dot[\s-]+\w+|(?=[\w.]*[._\d])[\w.]{{4,}})[\s-]+at[\s-]+(?=(?:{_HANDLES})\b)", r"\1@", text, flags=re.I)
+    text = re.sub(r"\s*@\s*", "@", text)
+    # Join "skt . traders@" and "skt dot traders@", only in front of an @.
+    text = re.sub(r"(?<=\w)(?:\s+\.\s*|[\s-]+dot[\s-]+)(?=\w+(?:(?:\s*\.|[\s-]+dot[\s-]+)\w+)*@)", ".", text, flags=re.I)
+    text = re.sub(r"(?<=\d)-[a-z]{1,5}-(?=\d)", "", text, flags=re.I)
+    text = re.sub(r"(?<=[\d(-])[Oo](?=\d)", "0", text)
+    # Letters used as digits inside something that is otherwise a long number.
+    return re.sub(r"\b[\dOoIl]{9,13}\b", lambda m: m.group(0).translate(str.maketrans("OoIl", "0011"))
+                  if sum(c.isdigit() for c in m.group(0)) >= 7 else m.group(0), text)
+
+
 def normalise(text: str) -> str:
-    """Fold full-width forms, non-ASCII digits, invisible characters and (at)."""
+    """Fold full-width forms, non-ASCII digits, invisible or stacked marks and (at)."""
     text = unicodedata.normalize("NFKC", text)
-    text = "".join(c for c in text if c not in "\u200b\u2060\ufeff")
+    text = "".join(c for c in text if c not in "\u200b\u2060\ufeff" and not "\u0300" <= c <= "\u036f")
     text = "".join(str(unicodedata.digit(c)) if c.isdigit() and not c.isascii() else c for c in text)
     return re.sub(r"\s*[\[(]\s*at\s*[\])]\s*", "@", text, flags=re.I)
 
@@ -68,7 +110,42 @@ def clean_url(raw: str) -> str:
 
 
 def extract(text: str) -> list[Hit]:
+    """Plain identifiers first, then disguised ones at lower confidence."""
     text = normalise(text)
+    hits = _scan(text)
+    seen = {(h.kind, h.value) for h in hits}
+    hidden = undisguise(text)
+    # Digits separated by symbols: accept only a run of exactly ten.
+    first = "5-9" if config.DEMO_MODE else "6-9"
+    loose = re.sub(rf"(?<![\d.,/*_-])([{first}](?:[\s./*_()-]{{0,3}}\d){{9}})(?![\s]?[./*_-]?\d)",
+                   lambda m: digits(m.group(1)), hidden)
+    for h in _scan(loose) if loose != text else []:
+        if (h.kind, h.value) not in seen and h.kind in ("phone", "upi", "bank"):
+            hits.append(Hit(h.kind, h.value, 0.6))
+    return hits
+
+
+SPLIT_HINT = re.compile(r"\b(number|phone|call|whatsapp|half|rest|balance|remaining|no|upi|meedhi)\b|எண்|மீதி", re.I)
+
+
+def extract_split(earlier: list[str], text: str) -> list[Hit]:
+    """Join a number or UPI ID that was sent in two consecutive messages."""
+    if not earlier:
+        return []
+    a, b = (undisguise(normalise(t)).strip() for t in (earlier[-1], text))
+    if re.fullmatch(r"@[a-z][a-z0-9]{1,30}\W*", b, re.I) and (m := re.search(r"[\w.-]{2,60}$", a)):
+        return [Hit("upi", (m.group(0) + b).lower().rstrip(".,;!?"), 0.5)]
+    if not (SPLIT_HINT.search(a) and SPLIT_HINT.search(b)) or re.search(r"(rs\.?|₹|bill|order)\s*\d", a + " " + b, re.I):
+        return []
+    pa, pb = (re.findall(r"\d(?:[\s-]?\d){2,8}", t) for t in (a, b))
+    if len(pa) == len(pb) == 1:
+        number = digits(pa[0] + pb[0])
+        if len(number) == 10 and number[0] in ("56789" if config.DEMO_MODE else "6789"):
+            return [Hit("phone", "+91" + number, 0.5)]
+    return []
+
+
+def _scan(text: str) -> list[Hit]:
     hits: dict[tuple[str, str], Hit] = {}
 
     def add(kind, value, conf):
