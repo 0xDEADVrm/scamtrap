@@ -15,6 +15,8 @@ numbers, UPI IDs, bank accounts and links, and cases that share them become one 
 It runs on simulated chats, or live through a Telegram test bot. It does not connect to WhatsApp, SMS or calls.
 **Use it only with teammates playing a part and invented details.** Read the [abstract](docs/abstract.md).
 
+**New here? Follow the [full guide](docs/guide.md)** for setup, the demo, the live chat and presenting it.
+
 ## Run it
 
 You need Python 3.11 or newer, and Node.js 22 or newer to build the dashboard. If `frontend/dist` is already there
