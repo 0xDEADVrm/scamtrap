@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, label, safe, time } from "./lib.js";
+import Links from "./Links.jsx";
+
+const SYSTEM = {
+  case_opened: (p) => `Case opened by ${p.officer}`,
+  officer_stopped: (p) => `Stopped by ${p.officer}`,
+  officer_resumed: (p) => `Resumed by ${p.officer}`,
+  reply_withheld: () => "Reply withheld: the case was stopped first",
+  identifier_reviewed: (p) => `${label(p.kind)} marked ${p.review} by ${p.officer}`,
+};
+
+export default function App() {
+  const [status, setStatus] = useState(null);
+  const [scenarios, setScenarios] = useState([]);
+  const [cases, setCases] = useState([]);
+  const [current, setCurrent] = useState(null);
+  const [page, setPage] = useState("new");
+  const [error, setError] = useState("");
+  const fail = useCallback((e) => setError(e.message), []);
+  const refresh = useCallback(() => api("/cases").then((l) => { setCases(l); return l; }), []);
+
+  const open = useCallback((id) => api(`/cases/${id}`).then((c) => { setCurrent(c); setPage("case"); setError(""); }).catch(fail), [fail]);
+  useEffect(() => {
+    api("/status").then(setStatus).catch(fail);
+    api("/scenarios").then(setScenarios).catch(fail);
+    refresh().then((l) => l.length && open(l[0].id)).catch(fail);
+  }, []);
+  const update = useCallback((c) => { setCurrent((old) => (old?.id === c.id ? c : old)); refresh(); }, [refresh]);
+
+  async function reset() {
+    if (!confirm("Delete every case in this demo database?")) return;
+    try { await api("/demo/reset", {}); setCurrent(null); setPage("new"); refresh(); } catch (e) { fail(e); }
+  }
+
+  return (
+    <div className="app">
+      <nav>
+        <div className="brand">ScamTrap</div>
+        <button className="primary" onClick={() => setPage("new")}>Open a case</button>
+        <button className={page === "links" ? "item on" : "item"} onClick={() => setPage("links")}>Links between cases</button>
+        <h2>Cases</h2>
+        <div className="caselist">
+          {cases.map((c) => (
+            <button key={c.id} className={page === "case" && current?.id === c.id ? "item on" : "item"} onClick={() => open(c.id)}>
+              <span>{c.id}. {c.title}</span>
+              <small>{label(c.scam_type)}{c.status === "stopped" ? ", stopped" : ""}</small>
+            </button>
+          ))}
+          {!cases.length && <p className="quiet">None yet</p>}
+        </div>
+        {status && (
+          <footer>
+            <p>{status.engine === "claude" ? `Replies: ${status.model}` : "Replies: built-in, offline"}</p>
+            {status.demo && <p>Demo mode, simulated data only</p>}
+            {status.default_key && <p className="warn">Evidence key is the demo default</p>}
+            {status.demo && <button className="link" onClick={reset}>Reset demo</button>}
+          </footer>
+        )}
+      </nav>
+      <div className="page">
+        {error && <div className="error" role="alert">{error}<button className="link" onClick={() => setError("")}>Dismiss</button></div>}
+        {page === "links" && <Links open={open} onError={fail} />}
+        {page === "new" && <NewCase scenarios={scenarios} done={(c) => { setCurrent(c); setPage("case"); setError(""); refresh(); }} fail={fail} />}
+        {page === "case" && current && <CaseView key={current.id} c={current} status={status} fail={fail} update={update}
+          script={scenarios.find((s) => s.id === current.scenario_id)?.script || []} />}
+      </div>
+    </div>
+  );
+}
+
+function NewCase({ scenarios, done, fail }) {
+  const [officer, setOfficer] = useState("Duty officer");
+  const [title, setTitle] = useState("");
+  const [source, setSource] = useState("");
+  const create = (b) => api("/cases", { ...b, officer }).then(done).catch(fail);
+  return (
+    <main className="new">
+      <h1>Open a case</h1>
+      <p>The agent only answers people who made contact first. Each case records how that contact reached the police.</p>
+      <label>Supervising officer<input value={officer} maxLength={80} onChange={(e) => setOfficer(e.target.value)} /></label>
+      <h2>Use a simulated suspect</h2>
+      <div className="scenarios">
+        {scenarios.map((s) => (
+          <button key={s.id} disabled={!officer.trim()} onClick={() => create({ title: s.title, intake_source: s.intake, scenario_id: s.id })}>
+            <b>{s.title}</b><span>{s.language}, {s.script.length} messages</span><small>{s.intake}</small>
+          </button>
+        ))}
+      </div>
+      <h2>Or type the suspect's messages yourself</h2>
+      <form onSubmit={(e) => { e.preventDefault(); create({ title, intake_source: source }); }}>
+        <label>Case title<input required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+        <label>How the contact began<input required minLength={3} maxLength={200} value={source} placeholder="For example: number reported at the help desk" onChange={(e) => setSource(e.target.value)} /></label>
+        <button className="primary" disabled={!officer.trim()}>Open case</button>
+      </form>
+    </main>
+  );
+}
+
+function CaseView({ c, script, status, update, fail }) {
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState(null);
+  const [playing, setPlaying] = useState(false);
+  const [check, setCheck] = useState(null);
+  const [focus, setFocus] = useState(null);
+  const play = useRef(false);
+  const log = useRef(null);
+  const active = c.status === "active";
+  const sent = c.events.filter((e) => e.type === "suspect_message").length;
+  const left = script.slice(sent);
+
+  useEffect(() => () => { play.current = false; }, []);
+  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: "smooth" }); }, [c.events.length, pending]);
+
+  async function send(t) {
+    setPending(t); setCheck(null);
+    try {
+      const [next] = await Promise.all([api(`/cases/${c.id}/messages`, { text: t }), new Promise((r) => setTimeout(r, 900))]);
+      update(next);
+      return next;
+    } catch (e) { fail(e); return null; } finally { setPending(null); }
+  }
+  async function playAll() {
+    play.current = true; setPlaying(true);
+    for (const line of left) {
+      if (!play.current) break;
+      const next = await send(line);
+      if (!next || next.status !== "active") break;
+      await new Promise((r) => setTimeout(r, 1400));
+    }
+    play.current = false; setPlaying(false);
+  }
+  const act = (path, body = {}) => api(`/cases/${c.id}${path}`, body).then((n) => { setCheck(null); update(n); }).catch(fail);
+  const stop = () => { play.current = false; act("/stop"); };
+  const verify = () => api(`/cases/${c.id}/verify`).then((v) => { setCheck(v); if (v.broken_at) jump(v.broken_at); }).catch(fail);
+  async function tamper() {
+    try {
+      await api(`/demo/cases/${c.id}/${c.altered ? "restore" : "tamper"}`, {});
+      update(await api(`/cases/${c.id}`));
+      verify();
+    } catch (e) { fail(e); }
+  }
+  function jump(seq) {
+    setFocus(seq);
+    document.getElementById(`e${seq}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  const last = c.events.filter((e) => e.type === "agent_message").at(-1);
+  return (
+    <main className="case">
+      <header>
+        <div><h1>{c.title}</h1><p>Case {c.id}. {c.intake_source}. Supervised by {c.officer}.</p></div>
+        <div className="actions">
+          <a className="button" href={`/api/cases/${c.id}/report`} target="_blank" rel="noreferrer">Draft report</a>
+          {active ? <button className="stop" onClick={stop}>Stop conversation</button>
+            : <button onClick={() => act("/resume")}>Resume</button>}
+        </div>
+      </header>
+
+      <section className="chat">
+        <div className="log" ref={log} aria-live="polite">
+          {c.events.filter((e) => e.type !== "analysis").map((e) => {
+            const sys = SYSTEM[e.type];
+            if (sys) return <p key={e.seq} id={`e${e.seq}`} className="system">{sys(e.payload)}, {time(e.ts)}</p>;
+            const suspect = e.type === "suspect_message";
+            return (
+              <div key={e.seq} id={`e${e.seq}`} className={`msg ${suspect ? "suspect" : "agent"} ${focus === e.seq ? "focus" : ""} ${check?.broken_at === e.seq ? "broken" : ""}`}>
+                <small>{suspect ? "Suspect" : `Agent as ${status?.persona.name || "persona"}`}, {time(e.ts)}, entry {e.seq}</small>
+                <p>{e.payload.text}</p>
+                {e.payload.notes?.map((n) => <small key={n} className="note">{n}</small>)}
+              </div>
+            );
+          })}
+          {pending && <><div className="msg suspect"><small>Suspect</small><p>{pending}</p></div><p className="system">Agent is writing…</p></>}
+        </div>
+        <div className="composer">
+          {!active ? <p>This conversation is stopped. The agent will not reply until an officer resumes it.</p> : <>
+            {left.length > 0 && <div className="row">
+              <button className="primary" disabled={!!pending || playing} onClick={() => send(left[0])}>Send next scripted message</button>
+              {playing ? <button onClick={() => { play.current = false; }}>Pause script</button>
+                : <button disabled={!!pending} onClick={playAll}>Play all {left.length}</button>}
+            </div>}
+            <form className="row" onSubmit={(e) => { e.preventDefault(); const t = text.trim(); if (t) { setText(""); send(t); } }}>
+              <input aria-label="Message from the simulated suspect" placeholder="Type as the suspect" value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} />
+              <button disabled={!!pending || playing || !text.trim()}>Send</button>
+            </form>
+          </>}
+        </div>
+      </section>
+
+      <aside>
+        <section>
+          <h2>Assessment</h2>
+          <p className="verdict">{label(c.scam_type)}</p>
+          <dl>
+            <dt>Language</dt><dd>{label(c.language)}</dd>
+            <dt>Agent's aim</dt><dd>{last ? status?.goals[last.payload.goal] : "Waiting for the first message"}</dd>
+          </dl>
+        </section>
+        <section>
+          <h2>Identifiers</h2>
+          {!c.identifiers.length && <p className="quiet">None found yet</p>}
+          {c.identifiers.map((i) => (
+            <div key={i.id} className={`ident ${i.review} ${i.also_in.length ? "linked" : ""}`}>
+              <div className="mono">{safe(i.kind, i.value)}</div>
+              <small>{label(i.kind)}, {Math.round(i.confidence * 100)}% extraction confidence. <button className="link" onClick={() => jump(i.event_seq)}>Entry {i.event_seq}</button></small>
+              {i.also_in.length > 0 && <b>Also in case {i.also_in.join(", ")}</b>}
+              <div className="row">
+                {["confirmed", "rejected"].map((r) => (
+                  <button key={r} aria-pressed={i.review === r} onClick={() => act(`/identifiers/${i.id}/review`, { review: i.review === r ? "pending" : r })}>
+                    {r === "confirmed" ? "Confirm" : "Reject"}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
+        <section>
+          <h2>Tactics</h2>
+          {!Object.keys(c.tactics).length && <p className="quiet">None seen yet</p>}
+          <ul>{Object.entries(c.tactics).map(([t, seqs]) => (
+            <li key={t}>{label(t)} <small>{seqs.map((s) => <button key={s} className="link" onClick={() => jump(s)}>entry {s}</button>)}</small></li>
+          ))}</ul>
+        </section>
+        <section>
+          <h2>Evidence log</h2>
+          <div className="row">
+            <button onClick={verify}>Check integrity</button>
+            {status?.demo && <button disabled={!sent} onClick={tamper}>{c.altered ? "Undo alteration" : "Alter a message (demo)"}</button>}
+          </div>
+          {check && <p role="status" className={check.ok ? "ok" : "bad"}>
+            {check.ok ? `All ${check.events} entries match their hashes.` : `Failed at entry ${check.broken_at}. ${check.reason}.`}</p>}
+          <p className="mono hash">{c.events.at(-1)?.hash}</p>
+        </section>
+      </aside>
+    </main>
+  );
+}

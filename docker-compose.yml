@@ -1,0 +1,25 @@
+# There is no login yet, so both services stay on this machine only.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: scamtrap
+      POSTGRES_PASSWORD: scamtrap-local
+      POSTGRES_DB: scamtrap
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scamtrap"]
+      interval: 2s
+      retries: 20
+  app:
+    build: .
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://scamtrap:scamtrap-local@db/scamtrap
+      EVIDENCE_KEY: ${EVIDENCE_KEY:-demo-key-change-me}
+      SCAMTRAP_ENGINE: ${SCAMTRAP_ENGINE:-offline}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+volumes:
+  data:
