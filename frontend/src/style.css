@@ -24,6 +24,7 @@ nav .item{background:none;border:0;text-align:left;color:#fff;padding:7px 8px;wh
 nav .item:hover{background:#22345a}nav .item.on{background:#2d4576}
 nav small,nav .quiet{color:#b9c6dd;display:block}nav .quiet{padding-left:8px}
 .caselist{overflow:auto;flex:1;min-height:0}
+nav .needs{color:#ffd58a;font-weight:600}
 nav footer{font-size:14px;color:#b9c6dd;padding:8px}nav footer .link{color:#fff;margin-top:6px}nav .warn{color:#ffd58a}
 .page{display:flex;flex-direction:column;min-height:0;overflow:auto}
 .pad{padding:24px}

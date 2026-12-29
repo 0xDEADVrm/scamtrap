@@ -1,5 +1,4 @@
-import threading
-from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -9,20 +8,25 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from . import config, evidence, network, report
-from .agent import GRAPH, analyse
+from . import config, evidence, network, report, telegram
+from .conversation import answer, claim, write_lock
 from .db import Base, Case, Event, Identifier, Session, engine, init_db
 from .replies import GOALS, PERSONA
 from .scenarios import SCENARIOS
 
-app = FastAPI(title="ScamTrap prototype")
+
+
+@asynccontextmanager
+async def lifespan(_):
+    bot = telegram.start()
+    yield
+    if bot:
+        bot.stop()
+
+
+app = FastAPI(title="ScamTrap prototype", lifespan=lifespan)
 init_db()
 
-# write_lock covers short database work only, so an officer can stop a case while
-# a reply is being written. busy holds the cases with a reply in progress. Both live
-# in memory: run one server process.
-write_lock = threading.RLock()
-busy: set[int] = set()
 tampered: dict[int, tuple[int, dict]] = {}
 
 
@@ -45,6 +49,10 @@ class Incoming(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class Approval(BaseModel):
+    officer: str = Field(min_length=1, max_length=80)
+
+
 class Review(BaseModel):
     review: Literal["pending", "confirmed", "rejected"]
 
@@ -63,7 +71,7 @@ def view(db, case: Case) -> dict:
     return {
         "altered": case.id in tampered,
         **{k: getattr(case, k) for k in ("id", "title", "intake_source", "officer", "scenario_id", "status",
-                                         "created_at", "scam_type", "language", "tactics", "money_demanded")},
+                                         "created_at", "scam_type", "language", "tactics", "money_demanded", "channel")},
         "events": [{"seq": e.seq, "ts": e.ts, "type": e.type, "payload": e.payload, "hash": e.hash}
                    for e in evidence.events(db, case.id)],
         "identifiers": [{**{k: getattr(i, k) for k in ("id", "kind", "value", "confidence", "source", "event_seq", "review")},
@@ -75,7 +83,7 @@ def view(db, case: Case) -> dict:
 def status():
     return {"engine": config.ENGINE, "model": config.MODEL if config.ENGINE == "claude" else None,
             "demo": config.DEMO_MODE, "default_key": config.EVIDENCE_KEY == config.DEFAULT_KEY,
-            "persona": PERSONA, "goals": GOALS}
+            "persona": PERSONA, "goals": GOALS, "telegram": telegram.state()}
 
 
 @app.get("/api/scenarios")
@@ -86,7 +94,7 @@ def scenarios():
 @app.get("/api/cases")
 def list_cases():
     with Session() as db:
-        return [{"id": c.id, "title": c.title, "status": c.status, "scam_type": c.scam_type}
+        return [{"id": c.id, "title": c.title, "status": c.status, "scam_type": c.scam_type, "channel": c.channel}
                 for c in db.scalars(select(Case).order_by(Case.id.desc()))]
 
 
@@ -108,89 +116,21 @@ def read_case(case_id: int):
         return view(db, get_case(db, case_id))
 
 
-def pending_messages(events: list[Event]) -> list[Event]:
-    done = {e.payload["message_seq"] for e in events if e.type == "analysis"}
-    return [e for e in events if e.type == "suspect_message" and e.seq not in done]
-
-
-def turn_state(db, case: Case, events: list[Event], message: Event) -> dict:
-    before = [e for e in events if e.type in ("suspect_message", "agent_message") and e.seq < message.seq]
-    return {
-        "text": message.payload["text"], "scores": case.scores, "money_demanded": case.money_demanded,
-        "language": case.language, "seen_tactics": list(case.tactics),
-        "known_kinds": list(db.scalars(select(Identifier.kind).where(Identifier.case_id == case.id))),
-        "transcript": [{"from": "suspect" if e.type == "suspect_message" else "you", "text": e.payload["text"]} for e in before],
-        "goal_counts": dict(Counter(e.payload["goal"] for e in events if e.type == "agent_message")),
-    }
-
-
-def save_analysis(db, case: Case, seq: int, out: dict) -> None:
-    case.scores, case.scam_type = out["scores"], out["scam_type"]
-    case.language, case.money_demanded = out["language"], out["money_demanded"]
-    merged = {k: list(v) for k, v in case.tactics.items()}
-    for t in out["tactics"]:
-        merged.setdefault(t, []).append(seq)
-    case.tactics = merged
-    have = {(i.kind, i.value) for i in db.scalars(select(Identifier).where(Identifier.case_id == case.id))}
-    new = [h for h in out["hits"] if (h.kind, h.value) not in have]
-    for h in new:
-        db.add(Identifier(case_id=case.id, kind=h.kind, value=h.value, link_key=h.link_key,
-                          confidence=h.confidence, source=h.source, event_seq=seq, review="pending"))
-    evidence.append(db, case, "analysis", {
-        "message_seq": seq, "scam_type": out["scam_type"], "tactics": out["tactics"],
-        "identifiers": [{"kind": h.kind, "value": h.value, "source": h.source} for h in new]})
-    db.flush()
-
-
 @app.post("/api/cases/{case_id}/messages")
 def receive(case_id: int, body: Incoming):
-    """Record first, always. If a reply is already being written, the request that
-    is writing it also handles this message, so a burst gets one combined answer."""
+    """A message typed or replayed on the dashboard. Recorded first, always."""
     if not body.text.strip():
         raise HTTPException(422, "Message is empty")
     with write_lock, Session() as db:
         case = get_case(db, case_id)
+        if case.channel:
+            raise HTTPException(409, "This is a live chat. Only the other person's own messages are recorded")
         evidence.append(db, case, "suspect_message", {"text": body.text})
         db.commit()
-        if case_id in busy:
-            return view(db, case)
-        busy.add(case_id)
-    try:
-        while True:
-            with write_lock, Session() as db:
-                case = get_case(db, case_id)
-                events = evidence.events(db, case_id)
-                todo = pending_messages(events)
-                if not todo:
-                    # Released under the same lock that records messages, so none can slip between.
-                    busy.discard(case_id)
-                    return view(db, case)
-                active = case.status == "active"
-                for message in todo[:-1] if active else todo:
-                    save_analysis(db, case, message.seq, analyse(turn_state(db, case, events, message)))
-                if not active:
-                    evidence.append(db, case, "reply_withheld", {"reason": "The case is stopped"})
-                    db.commit()
-                    continue
-                message = todo[-1]
-                state = turn_state(db, case, events, message)
-                seq = message.seq
-                db.commit()
-
-            out = GRAPH.invoke(state)
-
-            with write_lock, Session() as db:
-                case = get_case(db, case_id)
-                save_analysis(db, case, seq, out)
-                if case.status == "active":
-                    evidence.append(db, case, "agent_message", {
-                        "text": out["reply"], "goal": out["goal"], "engine": out["engine"], "notes": out["notes"]})
-                else:
-                    evidence.append(db, case, "reply_withheld", {"reason": "Officer stopped the case first"})
-                db.commit()
-    finally:
-        with write_lock:
-            busy.discard(case_id)
+        mine = claim(case_id)
+    if mine:
+        answer(case_id)
+    return read_case(case_id)
 
 
 def set_status(case_id: int, new: str, event: str):
@@ -210,7 +150,26 @@ def stop(case_id: int):
 
 @app.post("/api/cases/{case_id}/resume")
 def resume(case_id: int):
+    with Session() as db:
+        if get_case(db, case_id).officer == telegram.UNASSIGNED:
+            raise HTTPException(409, "An officer must approve this chat first")
     return set_status(case_id, "active", "officer_resumed")
+
+
+@app.post("/api/cases/{case_id}/approve")
+def approve(case_id: int, body: Approval):
+    """An officer takes responsibility for a live chat. Only then may the agent reply."""
+    if not body.officer.strip():
+        raise HTTPException(422, "Enter the officer's name")
+    with write_lock, Session() as db:
+        case = get_case(db, case_id)
+        if case.officer != telegram.UNASSIGNED:
+            raise HTTPException(409, "This case already has an officer")
+        case.officer, case.status = body.officer.strip(), "active"
+        evidence.append(db, case, "officer_approved", {"officer": case.officer})
+        db.commit()
+    telegram.approved(case_id)
+    return read_case(case_id)
 
 
 @app.post("/api/cases/{case_id}/identifiers/{identifier_id}/review")

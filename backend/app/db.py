@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String, UniqueConstraint, create_engine
+from sqlalchemy import JSON, BigInteger, Float, ForeignKey, Integer, String, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from . import config
@@ -24,6 +24,7 @@ class Case(Base):
     scenario_id: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(12), default="active")
     created_at: Mapped[str] = mapped_column(String(40))
+    channel: Mapped[str | None] = mapped_column(String(12))  # telegram, or None for simulated
     scam_type: Mapped[str] = mapped_column(String(30), default="unclassified")
     scores: Mapped[dict] = mapped_column(JSON, default=dict)
     tactics: Mapped[dict] = mapped_column(JSON, default=dict)  # tactic -> [event seq]
@@ -62,5 +63,26 @@ class Identifier(Base):
     review: Mapped[str] = mapped_column(String(10), default="pending")
 
 
+class TelegramChat(Base):
+    """Which case a Telegram chat belongs to, and the last reply handed to Telegram."""
+    __tablename__ = "telegram_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id"),)
+    case_id: Mapped[int] = mapped_column(ForeignKey("cases.id"), primary_key=True)
+    bot_id: Mapped[int] = mapped_column(BigInteger)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    sent_seq: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TelegramOffset(Base):
+    """Next update to ask Telegram for. Saved together with the message it follows."""
+    __tablename__ = "telegram_offsets"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    next_update: Mapped[int] = mapped_column(BigInteger)
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    # Databases made before live chats existed lack this column.
+    if "channel" not in {c["name"] for c in inspect(engine).get_columns("cases")}:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE cases ADD COLUMN channel VARCHAR(12)"))

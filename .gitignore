@@ -7,3 +7,4 @@ __pycache__/
 frontend/dist/
 *.zip
 live_check.md
+*.key

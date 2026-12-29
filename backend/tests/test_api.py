@@ -2,7 +2,7 @@ import threading
 from types import SimpleNamespace
 from typing import get_args
 
-from app import agent, config, llm, main, replies
+from app import agent, config, conversation, llm, replies
 
 
 def goals(case):
@@ -62,7 +62,7 @@ def test_stop_during_generation_withholds_reply(api, play, monkeypatch):
             started.set()
             release.wait(5)
             return agent.GRAPH.invoke(s)
-    monkeypatch.setattr(main, "GRAPH", Slow())
+    monkeypatch.setattr(conversation, "GRAPH", Slow())
     res = {}
     t = threading.Thread(target=lambda: res.update(r=api.post(f"/api/cases/{i}/messages", json={"text": "udane panam anuppunga"})))
     t.start()
@@ -124,7 +124,7 @@ def test_messages_sent_during_a_reply_are_kept_and_answered_once(api, play, monk
             started.set()
             release.wait(5)
             return agent.GRAPH.invoke(s)
-    monkeypatch.setattr(main, "GRAPH", Slow())
+    monkeypatch.setattr(conversation, "GRAPH", Slow())
     res = {}
     t = threading.Thread(target=lambda: res.update(r=api.post(f"/api/cases/{i}/messages", json={"text": "hello"})))
     t.start()

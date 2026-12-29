@@ -12,7 +12,8 @@ numbers, UPI IDs, bank accounts and links, and cases that share them become one 
 - **Traceable evidence:** each identifier points to its source message in a tamper-evident log.
 - **Controlled replies:** the agent sends only pre-approved sentences.
 
-**Simulated data only.** It does not connect to WhatsApp, SMS or calls. Read the [abstract](docs/abstract.md).
+It runs on simulated chats, or live through a Telegram test bot. It does not connect to WhatsApp, SMS or calls.
+**Use it only with teammates playing a part and invented details.** Read the [abstract](docs/abstract.md).
 
 ## Run it
 
@@ -28,6 +29,34 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 On Windows, use `.venv\Scripts\pip` and `.venv\Scripts\uvicorn`. Open http://127.0.0.1:8000.
 This uses a local SQLite file. For PostgreSQL, run `docker compose up --build` from the top folder instead.
+
+## Live chat on Telegram
+
+A teammate writes to your test bot from their own phone, and the chat appears on the dashboard as it happens.
+
+1. In Telegram, open **@BotFather**, send `/newbot` and follow the steps. It gives you a bot token. Keep it private.
+2. Install and build ScamTrap as above, then run this from `backend/` and paste the token when asked:
+
+```bash
+.venv/bin/python -m app.live
+```
+
+On Windows, use `.venv\Scripts\python -m app.live`.
+
+3. Open http://127.0.0.1:8000. The bottom left should say **Live on Telegram**.
+4. The teammate opens the bot, presses **Start** and sends a message, using invented details only: phone numbers starting
+   with 5 and UPI IDs ending in `@demoupi`.
+5. The case shows **Needs approval**. The agent stays silent until an officer enters a name and approves it.
+
+Good to know:
+
+- Anyone who finds the bot can write to it. Approve only your teammate, and choose **Do not reply** for anyone else.
+- Telegram's servers carry the messages. The case also stores the sender's Telegram name, username and user ID.
+- Photos, voice notes and other files are noted in the log but not saved or read. Later edits to a message are not recorded.
+- Messages sent while ScamTrap is off are collected when it starts again, if Telegram still holds them.
+- Live cases are kept in `live.db` and the evidence key in `evidence.key`. Without that key the log can't be checked.
+  Neither file goes to GitHub.
+- If the token leaks, send `/revoke` to BotFather and use the new one.
 
 ## Five-minute demo
 
@@ -103,12 +132,15 @@ Quote the fresh numbers. The others were seen while the rules were being written
 |---|---|---|
 | `DATABASE_URL` | local SQLite | e.g. `postgresql+psycopg://user:pass@host/db` |
 | `EVIDENCE_KEY` | demo value | Secret for the evidence chain. Changing it makes old logs fail the check |
-| `DEMO_MODE` | `true` | Enables tamper and reset, and accepts simulated numbers starting with 5 |
+| `DEMO_MODE` | `true` | Enables tamper and reset |
+| `TEST_NUMBERS` | same as `DEMO_MODE` | Accepts invented phone numbers starting with 5 |
+| `TELEGRAM_BOT_TOKEN` | none | Turns on live chat. `app.live` asks for it, so you rarely need to set it |
+| `REPLY_DELAY` | `3` | Seconds to wait before a live reply, so a burst of messages gets one answer |
 | `SCAMTRAP_ENGINE` | `offline` | `offline` or `claude` |
 
 ## Not ready for real use
 
-- No login or officer roles. Keep it on one machine.
+- No login or officer roles. The name entered at approval is not checked. Keep it on one machine.
 - The hash chain shows later changes. It cannot prove a message was genuine when it arrived, and anyone holding the key could rebuild it.
 - Rules miss some disguised identifiers and unfamiliar phrasing. Images, QR codes and voice are not read at all.
 - A suspect can name an innocent person's account. Officers must review every identifier and link.

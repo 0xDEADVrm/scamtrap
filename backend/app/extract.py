@@ -116,7 +116,7 @@ def extract(text: str) -> list[Hit]:
     seen = {(h.kind, h.value) for h in hits}
     hidden = undisguise(text)
     # Digits separated by symbols: accept only a run of exactly ten.
-    first = "5-9" if config.DEMO_MODE else "6-9"
+    first = "5-9" if config.TEST_NUMBERS else "6-9"
     loose = re.sub(rf"(?<![\d.,/*_-])([{first}](?:[\s./*_()-]{{0,3}}\d){{9}})(?![\s]?[./*_-]?\d)",
                    lambda m: digits(m.group(1)), hidden)
     for h in _scan(loose) if loose != text else []:
@@ -140,7 +140,7 @@ def extract_split(earlier: list[str], text: str) -> list[Hit]:
     pa, pb = (re.findall(r"\d(?:[\s-]?\d){2,8}", t) for t in (a, b))
     if len(pa) == len(pb) == 1:
         number = digits(pa[0] + pb[0])
-        if len(number) == 10 and number[0] in ("56789" if config.DEMO_MODE else "6789"):
+        if len(number) == 10 and number[0] in ("56789" if config.TEST_NUMBERS else "6789"):
             return [Hit("phone", "+91" + number, 0.5)]
     return []
 
@@ -172,7 +172,7 @@ def _scan(text: str) -> list[Hit]:
         add("bank", digits(m.group(2)), 0.85)
     take(BANK, bank)
 
-    first = "5-9" if config.DEMO_MODE else "6-9"
+    first = "5-9" if config.TEST_NUMBERS else "6-9"
     phone = re.compile(rf"(?<![\d@])(?:(?:\+|00)?91[\s-]?|0)?([{first}]\d(?:[\s-]?\d){{8}})(?![\d]|[\s-]\d)")
     take(phone, lambda m: add("phone", "+91" + digits(m.group(1)), 0.9))
     return list(hits.values())

@@ -46,8 +46,19 @@ def render(db, case) -> str:
                 e(label(i.review)), f"Entry {i.event_seq}") for i in ids]
     link_rows = [(label(i["kind"]), f'<span class="mono">{e(defang("url", i["value"]) if i["kind"] == "url" else i["value"])}</span>',
                   "<br>".join(f"Case {c}: {e(titles[c])}" for c in i["case_ids"] if c != case.id)) for i in linked]
-    talk = [(ev.seq, ist(ev.ts), "Suspect" if ev.type == "suspect_message" else "Agent", e(ev.payload["text"]))
-            for ev in evs if ev.type in ("suspect_message", "agent_message")]
+    delivered = {ev.payload["message_seq"] for ev in evs if ev.type == "delivered"}
+
+    def said(ev):
+        if ev.type == "suspect_attachment":
+            return f"[Sent a {e(ev.payload['kind'].replace('_', ' '))}. Not saved or read by ScamTrap]"
+        lost = case.channel and ev.type == "agent_message" and ev.seq not in delivered
+        return e(ev.payload["text"]) + (" <b>[not confirmed as delivered]</b>" if lost else "")
+    talk = [(ev.seq, ist(ev.ts), "Agent" if ev.type == "agent_message" else "Suspect", said(ev))
+            for ev in evs if ev.type in ("suspect_message", "suspect_attachment", "agent_message")]
+    opened = evs[0].payload if evs else {}
+    account = (f"<tr><th>Telegram account</th><td>{e(opened['telegram_name'])}, "
+               f"{'@' + e(opened['telegram_username']) if opened.get('telegram_username') else 'no username'}, "
+               f"user ID {e(opened['telegram_user_id'])}</td></tr>") if case.channel == "telegram" else ""
     integrity = (f"Verified: all {check['events']} log entries match their recorded hashes." if check["ok"]
                  else f"FAILED at entry {check['broken_at']}: {e(check['reason'])}. Do not rely on this copy.")
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Draft report, case {case.id}</title><style>{CSS}</style>
@@ -56,6 +67,7 @@ def render(db, case) -> str:
 <h2>Summary</h2><table>
 <tr><th>Suspected scam type</th><td>{label(case.scam_type)}</td></tr>
 <tr><th>How the contact began</th><td>{e(case.intake_source)}</td></tr>
+{account}
 <tr><th>Supervising officer</th><td>{e(case.officer)}</td></tr>
 <tr><th>Opened</th><td>{ist(case.created_at)}</td></tr>
 <tr><th>Status</th><td>{label(case.status)}</td></tr>

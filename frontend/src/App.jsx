@@ -3,10 +3,13 @@ import { api, label, safe, time } from "./lib.js";
 import Links from "./Links.jsx";
 
 const SYSTEM = {
-  case_opened: (p) => `Case opened by ${p.officer}`,
+  case_opened: (p) => p.channel ? "Case opened by a new Telegram chat" : `Case opened by ${p.officer}`,
   officer_stopped: (p) => `Stopped by ${p.officer}`,
+  officer_approved: (p) => `Approved by ${p.officer}. The agent may now reply`,
+  suspect_attachment: (p) => `Suspect sent a ${p.kind.replace("_", " ")}. It was not saved or read`,
+  delivery_failed: (p) => `Reply to entry ${p.message_seq} not delivered: ${p.reason}`,
   officer_resumed: (p) => `Resumed by ${p.officer}`,
-  reply_withheld: () => "Reply withheld: the case was stopped first",
+  reply_withheld: (p) => `Reply withheld: ${p.reason}`,
   identifier_reviewed: (p) => `${label(p.kind)} marked ${p.review} by ${p.officer}`,
 };
 
@@ -26,6 +29,18 @@ export default function App() {
     api("/scenarios").then(setScenarios).catch(fail);
     refresh().then((l) => l.length && open(l[0].id)).catch(fail);
   }, []);
+  // Live chats change without anyone clicking, so keep the screen current.
+  const live = !!status?.telegram;
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      api("/status").then(setStatus).catch(() => setStatus((s) => ({ ...s, telegram: { ...s.telegram, status: "error", detail: "ScamTrap is not running" } })));
+      refresh().catch(() => {});
+      if (current?.channel) api(`/cases/${current.id}`).then((c) => setCurrent((old) => (old?.id === c.id && c.events.length > old.events.length ? c : old))).catch(() => {});
+    }, 1500);
+    return () => clearInterval(t);
+  }, [live, current?.id, refresh]);
   const update = useCallback((c) => { setCurrent((old) => (old?.id === c.id ? c : old)); refresh(); }, [refresh]);
 
   async function reset() {
@@ -45,12 +60,15 @@ export default function App() {
             <button key={c.id} className={page === "case" && current?.id === c.id ? "item on" : "item"} onClick={() => open(c.id)}>
               <span>{c.id}. {c.title}</span>
               <small>{label(c.scam_type)}{c.status === "stopped" ? ", stopped" : ""}</small>
+              {c.status === "waiting" && <small className="needs">Needs approval</small>}
             </button>
           ))}
           {!cases.length && <p className="quiet">None yet</p>}
         </div>
         {status && (
           <footer>
+            {status.telegram && <p className={status.telegram.status === "error" ? "warn" : ""} role="status">
+              {status.telegram.status === "connected" ? `Live on Telegram: @${status.telegram.bot}` : status.telegram.detail || "Connecting to Telegram…"}</p>}
             <p>{status.engine === "claude" ? `Moves chosen by ${status.model}` : "Moves chosen by rules, offline"}</p>
             {status.demo && <p>Demo mode, simulated data only</p>}
             {status.default_key && <p className="warn">Evidence key is the demo default</p>}
@@ -106,10 +124,15 @@ function CaseView({ c, script, status, update, fail }) {
   const play = useRef(false);
   const log = useRef(null);
   const active = c.status === "active";
+  const unassigned = c.officer === "Unassigned";
+  const [officer, setOfficer] = useState("");
+  const outcome = Object.fromEntries(c.events.filter((e) => ["delivered", "delivery_failed", "reply_withheld"].includes(e.type)).map((e) => [e.payload.message_seq, e.type]));
+  const delivery = (seq) => ({ delivered: "delivered", delivery_failed: "not delivered", reply_withheld: "not sent" })[outcome[seq]] || "sending";
   const sent = c.events.filter((e) => e.type === "suspect_message").length;
   const left = script.slice(sent);
 
   useEffect(() => () => { play.current = false; }, []);
+  useEffect(() => { if (c.channel) setCheck(null); }, [c.events.length]);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: "smooth" }); }, [c.events.length, pending]);
 
   async function send(t) {
@@ -149,23 +172,23 @@ function CaseView({ c, script, status, update, fail }) {
   return (
     <main className="case">
       <header>
-        <div><h1>{c.title}</h1><p>Case {c.id}. {c.intake_source}. Supervised by {c.officer}.</p></div>
+        <div><h1>{c.title}</h1><p>Case {c.id}. {c.intake_source}. {unassigned ? "No officer yet." : `Supervised by ${c.officer}.`}</p></div>
         <div className="actions">
           <a className="button" href={`/api/cases/${c.id}/report`} target="_blank" rel="noreferrer">Draft report</a>
           {active ? <button className="stop" onClick={stop}>Stop conversation</button>
-            : <button onClick={() => act("/resume")}>Resume</button>}
+            : !unassigned && <button onClick={() => act("/resume")}>Resume</button>}
         </div>
       </header>
 
       <section className="chat">
         <div className="log" ref={log} aria-live="polite">
-          {c.events.filter((e) => e.type !== "analysis").map((e) => {
+          {c.events.filter((e) => !["analysis", "delivered"].includes(e.type)).map((e) => {
             const sys = SYSTEM[e.type];
             if (sys) return <p key={e.seq} id={`e${e.seq}`} className="system">{sys(e.payload)}, {time(e.ts)}</p>;
             const suspect = e.type === "suspect_message";
             return (
               <div key={e.seq} id={`e${e.seq}`} className={`msg ${suspect ? "suspect" : "agent"} ${focus === e.seq ? "focus" : ""} ${check?.broken_at === e.seq ? "broken" : ""}`}>
-                <small>{suspect ? "Suspect" : `Agent as ${status?.persona.name || "persona"}`}, {time(e.ts)}, entry {e.seq}</small>
+                <small>{suspect ? "Suspect" : `Agent as ${status?.persona.name || "persona"}`}, {time(e.ts)}, entry {e.seq}{!suspect && c.channel ? `, ${delivery(e.seq)}` : ""}</small>
                 <p>{e.payload.text}</p>
                 {e.payload.notes?.map((n) => <small key={n} className="note">{n}</small>)}
               </div>
@@ -174,7 +197,14 @@ function CaseView({ c, script, status, update, fail }) {
           {pending && <><div className="msg suspect"><small>Suspect</small><p>{pending}</p></div><p className="system">Agent is writing…</p></>}
         </div>
         <div className="composer">
-          {!active ? <p>This conversation is stopped. The agent will not reply until an officer resumes it.</p> : <>
+          {unassigned ? <form onSubmit={(e) => { e.preventDefault(); act("/approve", { officer }); }}>
+            <p>{c.status === "waiting" ? "The agent has not replied. Read the messages, then decide whether it should." : "You chose not to reply. New messages are still recorded."}</p>
+            <div className="row">
+              <input aria-label="Your name" placeholder="Officer's name" required maxLength={80} value={officer} onChange={(e) => setOfficer(e.target.value)} />
+              <button className="primary" disabled={!officer.trim()}>Approve replies</button>
+              {c.status === "waiting" && <button type="button" onClick={() => act("/stop")}>Do not reply</button>}
+            </div>
+          </form> : active && c.channel ? <p>Live chat. New messages appear here on their own.</p> : !active ? <p>This conversation is stopped. The agent will not reply until an officer resumes it.</p> : <>
             {left.length > 0 && <div className="row">
               <button className="primary" disabled={!!pending || playing} onClick={() => send(left[0])}>Send next scripted message</button>
               {playing ? <button onClick={() => { play.current = false; }}>Pause script</button>
@@ -194,7 +224,7 @@ function CaseView({ c, script, status, update, fail }) {
           <p className="verdict">{label(c.scam_type)}</p>
           <dl>
             <dt>Language</dt><dd>{label(c.language)}</dd>
-            <dt>Agent's aim</dt><dd>{last ? status?.goals[last.payload.goal] : "Waiting for the first message"}</dd>
+            <dt>Agent's aim</dt><dd>{last ? status?.goals[last.payload.goal] : "No reply yet"}</dd>
           </dl>
         </section>
         <section>

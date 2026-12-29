@@ -69,5 +69,5 @@ def test_language():
 
 
 def test_real_numbers_only_outside_demo(monkeypatch):
-    monkeypatch.setattr(config, "DEMO_MODE", False)
+    monkeypatch.setattr(config, "TEST_NUMBERS", False)
     assert found("call 5550123456") == set()
