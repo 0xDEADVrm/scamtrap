@@ -6,3 +6,4 @@ __pycache__/
 .env
 frontend/dist/
 *.zip
+live_check.md

@@ -48,6 +48,13 @@ The default model is `claude-opus-5-6` (change it with `SCAMTRAP_MODEL`). It req
 If the model fails, declines or writes something unsafe, the built-in reply is used and the log says so.
 Messages are sent to an outside provider in this mode, so do not use it with real case data without approval.
 
+To check the live replies, run this from `backend/` with a key set. It makes about 20 paid calls and saves every
+reply to `live_check.md` for a person to read:
+
+```bash
+.venv/bin/python -m eval.live_check
+```
+
 ## Tests and measurement
 
 ```bash
